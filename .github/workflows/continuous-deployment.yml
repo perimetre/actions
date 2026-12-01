@@ -208,40 +208,54 @@ jobs:
               throw error;
             }
 
-      - name: Send success notification to Slack
-        if: steps.check.outputs.deployment_status == 'success'
-        uses: slackapi/slack-github-action@v2.1.1
+      # Build the message in a script: the commit message goes through env and
+      # JSON, never into the payload text, where a quote or a second line would
+      # break it.
+      - name: Build Slack message
+        id: message
+        if: always() && contains(fromJSON('["success","timeout","error"]'), steps.check.outputs.deployment_status)
+        uses: actions/github-script@v8
+        env:
+          SLACK_CHANNEL_ID: ${{ inputs.slack_channel_id }}
+          DEPLOYMENT_STATUS: ${{ steps.check.outputs.deployment_status }}
+          DEPLOYMENT_URL: ${{ steps.check.outputs.deployment_url }}
+          BUILDS_URL: ${{ steps.check.outputs.builds_url }}
+          VERSION_NUMBER: ${{ steps.check.outputs.version_number }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          COMMIT_URL: ${{ github.event.head_commit.url }}
+          COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
         with:
-          method: chat.postMessage
-          token: ${{ secrets.slack_bot_token }}
-          payload: |
-            channel: ${{ inputs.slack_channel_id }}
-            text: "✅ Deployed v${{ steps.check.outputs.version_number }}: ${{ github.event.head_commit.message }}"
-            blocks:
-              - type: section
-                text:
-                  type: mrkdwn
-                  text: "✅ *<${{ steps.check.outputs.deployment_url }}|Deployed>*${{ github.event.head_commit.message && format('\n{0}', github.event.head_commit.message) || '' }}"
-              - type: context
-                elements:
-                  - type: mrkdwn
-                    text: "<${{ github.event.head_commit.url }}|${{ github.repository }}> • v${{ steps.check.outputs.version_number }} • ${{ github.event.head_commit.author.name }} • `${{ github.ref_name }}`"
+          script: |
+            const env = process.env;
+            const message = (env.COMMIT_MESSAGE || '').trim();
+            const description = message ? `\n${message}` : '';
+            const success = env.DEPLOYMENT_STATUS === 'success';
 
-      - name: Send timeout/failure notification to Slack
-        if: always() && (steps.check.outputs.deployment_status == 'timeout' || steps.check.outputs.deployment_status == 'error')
-        uses: slackapi/slack-github-action@v2.1.1
+            const text = success
+              ? `✅ Deployed v${env.VERSION_NUMBER}: ${message}`
+              : `🟥 Build timeout: ${message}`;
+            const heading = success
+              ? `✅ *<${env.DEPLOYMENT_URL}|Deployed>*`
+              : `🟥 *<${env.BUILDS_URL}|Build Timeout>*`;
+            const context = success
+              ? `<${env.COMMIT_URL}|${env.REPOSITORY}> • v${env.VERSION_NUMBER} • ${env.COMMIT_AUTHOR} • \`${env.REF_NAME}\``
+              : `<${env.COMMIT_URL}|${env.REPOSITORY}> • ${env.COMMIT_AUTHOR} • \`${env.REF_NAME}\` • Check build logs`;
+
+            core.setOutput('payload', JSON.stringify({
+              channel: env.SLACK_CHANNEL_ID,
+              text,
+              blocks: [
+                { type: 'section', text: { type: 'mrkdwn', text: `${heading}${description}` } },
+                { type: 'context', elements: [{ type: 'mrkdwn', text: context }] }
+              ]
+            }));
+
+      - name: Send notification to Slack
+        if: always() && steps.message.outputs.payload
+        uses: slackapi/slack-github-action@v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.slack_bot_token }}
-          payload: |
-            channel: ${{ inputs.slack_channel_id }}
-            text: "🟥 Build timeout: ${{ github.event.head_commit.message }}"
-            blocks:
-              - type: section
-                text:
-                  type: mrkdwn
-                  text: "🟥 *<${{ steps.check.outputs.builds_url }}|Build Timeout>*${{ github.event.head_commit.message && format('\n{0}', github.event.head_commit.message) || '' }}"
-              - type: context
-                elements:
-                  - type: mrkdwn
-                    text: "<${{ github.event.head_commit.url }}|${{ github.repository }}> • ${{ github.event.head_commit.author.name }} • `${{ github.ref_name }}` • Check build logs"
+          payload: ${{ steps.message.outputs.payload }}

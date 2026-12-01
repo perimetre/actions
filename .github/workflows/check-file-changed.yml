@@ -12,7 +12,7 @@ jobs:
     steps:
       - run: npm install parse-diff
 
-      - uses: actions/github-script@v6
+      - uses: actions/github-script@v8
         name: Setup file diff variables
         id: diff-result
         env:
@@ -45,7 +45,7 @@ jobs:
 
       - name: Fail if not new or skip otherwise
         if: ${{ steps.diff-result.outputs.hasBeenUpdated != 'true' }}
-        uses: actions/github-script@v6
+        uses: actions/github-script@v8
         env:
           INPUT_FILE_PATH: ${{ inputs.filePath }}
         with:

@@ -54,13 +54,15 @@ jobs:
       github.event.pull_request.user.type != 'Bot'
     steps:
       - name: Checkout actions repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: perimetre/actions
           ref: master
           path: .actions
 
-      # Look up PR author in Slack to get their profile
+      # Look up PR author in Slack and build the message. The title and body go
+      # through env and JSON, never into the payload text: a quote or a line
+      # break in them would end the payload's strings early.
       - name: Get Slack user profile for PR author
         id: slack-user
         uses: actions/github-script@v8
@@ -68,9 +70,15 @@ jobs:
           GITHUB_USERNAME: ${{ github.event.pull_request.user.login }}
           SLACK_BOT_TOKEN: ${{ secrets.slack_bot_token }}
           SLACK_USER_MAPPING: ${{ inputs.slack_user_mapping }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         with:
           script: |
-            const { findSlackUser, getSlackUserProfile } = require('./.actions/.github/scripts/slack-user-lookup.js');
+            const { findSlackUser, getSlackUserProfile, buildNewPrBlocks } = require('./.actions/.github/scripts/slack-user-lookup.js');
 
             const githubUsername = process.env.GITHUB_USERNAME;
             const slackToken = process.env.SLACK_BOT_TOKEN;
@@ -89,26 +97,31 @@ jobs:
             core.setOutput('icon_url', profile.icon_url);
             core.setOutput('matched', profile.matched.toString());
 
+            const blocks = buildNewPrBlocks({
+              prUrl: process.env.PR_URL,
+              prTitle: process.env.PR_TITLE,
+              prBody: process.env.PR_BODY || '',
+              prNumber: process.env.PR_NUMBER,
+              author: githubUsername,
+              headRef: process.env.HEAD_REF,
+              baseRef: process.env.BASE_REF
+            });
+
+            core.setOutput('blocks', JSON.stringify(blocks));
+
       - name: Send new PR notification
-        uses: slackapi/slack-github-action@v2.1.1
+        uses: slackapi/slack-github-action@v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.slack_bot_token }}
-          payload-templated: true
           payload: |
-            channel: ${{ inputs.slack_channel_id }}
-            text: "New PR: ${{ github.event.pull_request.title }}"
-            username: "${{ steps.slack-user.outputs.username || '' }}"
-            icon_url: "${{ steps.slack-user.outputs.icon_url || '' }}"
-            blocks:
-              - type: section
-                text:
-                  type: mrkdwn
-                  text: "*<${{ github.event.pull_request.html_url }}|${{ github.event.pull_request.title }}>*${{ github.event.pull_request.body && format('\n{0}', github.event.pull_request.body) || '' }}"
-              - type: context
-                elements:
-                  - type: mrkdwn
-                    text: "<${{ github.event.pull_request.html_url }}|#${{ github.event.pull_request.number }}> • ${{ github.event.pull_request.user.login }} • `${{ github.event.pull_request.head.ref }}` → `${{ github.event.pull_request.base.ref }}`"
+            {
+              "channel": "${{ inputs.slack_channel_id }}",
+              "text": ${{ toJSON(format('New PR: {0}', github.event.pull_request.title)) }},
+              "username": ${{ toJSON(steps.slack-user.outputs.username || '') }},
+              "icon_url": ${{ toJSON(steps.slack-user.outputs.icon_url || '') }},
+              "blocks": ${{ steps.slack-user.outputs.blocks }}
+            }
 
   # Notifies when a review is requested and tags the requested reviewer
   notify-review-requested:
@@ -121,7 +134,7 @@ jobs:
       github.event.requested_reviewer.type != 'Bot'
     steps:
       - name: Checkout actions repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: perimetre/actions
           ref: master
@@ -193,16 +206,16 @@ jobs:
             core.setOutput('blocks', JSON.stringify(blocks));
 
       - name: Send review request notification
-        uses: slackapi/slack-github-action@v2.1.1
+        uses: slackapi/slack-github-action@v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.slack_bot_token }}
           payload: |
             {
               "channel": "${{ inputs.slack_channel_id }}",
-              "text": "Review requested on PR #${{ github.event.pull_request.number }}: ${{ github.event.pull_request.title }}",
-              "username": "${{ steps.slack-users.outputs.username || '' }}",
-              "icon_url": "${{ steps.slack-users.outputs.icon_url || '' }}",
+              "text": ${{ toJSON(format('Review requested on PR #{0}: {1}', github.event.pull_request.number, github.event.pull_request.title)) }},
+              "username": ${{ toJSON(steps.slack-users.outputs.username || '') }},
+              "icon_url": ${{ toJSON(steps.slack-users.outputs.icon_url || '') }},
               "blocks": ${{ steps.slack-users.outputs.blocks }}
             }
 
@@ -216,7 +229,7 @@ jobs:
       github.event.comment.user.type != 'Bot'
     steps:
       - name: Checkout actions repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: perimetre/actions
           ref: master
@@ -281,7 +294,7 @@ jobs:
             core.setOutput('blocks', JSON.stringify(blocks));
 
       - name: Send PR comment notification
-        uses: slackapi/slack-github-action@v2.1.1
+        uses: slackapi/slack-github-action@v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.slack_bot_token }}
@@ -289,8 +302,8 @@ jobs:
             {
               "channel": "${{ inputs.slack_channel_id }}",
               "text": "Comment on PR #${{ github.event.issue.number }}",
-              "username": "${{ steps.process-comment.outputs.username || '' }}",
-              "icon_url": "${{ steps.process-comment.outputs.icon_url || '' }}",
+              "username": ${{ toJSON(steps.process-comment.outputs.username || '') }},
+              "icon_url": ${{ toJSON(steps.process-comment.outputs.icon_url || '') }},
               "blocks": ${{ steps.process-comment.outputs.blocks }}
             }
 
@@ -303,7 +316,7 @@ jobs:
       github.event.review.user.type != 'Bot'
     steps:
       - name: Checkout actions repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: perimetre/actions
           ref: master
@@ -411,7 +424,7 @@ jobs:
             core.setOutput('blocks', JSON.stringify(blocks));
 
       - name: Send review notification
-        uses: slackapi/slack-github-action@v2.1.1
+        uses: slackapi/slack-github-action@v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.slack_bot_token }}
@@ -419,7 +432,7 @@ jobs:
             {
               "channel": "${{ inputs.slack_channel_id }}",
               "text": "PR Review ${{ steps.review-info.outputs.action }}: #${{ github.event.pull_request.number }}",
-              "username": "${{ steps.process-review.outputs.username || '' }}",
-              "icon_url": "${{ steps.process-review.outputs.icon_url || '' }}",
+              "username": ${{ toJSON(steps.process-review.outputs.username || '') }},
+              "icon_url": ${{ toJSON(steps.process-review.outputs.icon_url || '') }},
               "blocks": ${{ steps.process-review.outputs.blocks }}
             }
