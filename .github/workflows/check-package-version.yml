@@ -8,7 +8,7 @@ jobs:
     steps:
       - run: npm install semver
 
-      - uses: actions/github-script@v6
+      - uses: actions/github-script@v8
         name: Setup package.json variables
         id: npm-version
         with:
@@ -48,7 +48,7 @@ jobs:
 
       - name: Fail if not new or skip otherwise
         if: ${{ steps.npm-version.outputs.isNewer != 'true' }}
-        uses: actions/github-script@v6
+        uses: actions/github-script@v8
         with:
           script: |
             core.setFailed('package.json version number has not been updated')

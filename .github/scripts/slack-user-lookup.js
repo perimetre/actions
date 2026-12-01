@@ -409,6 +409,52 @@ function buildCommentBlocks({ commentBody, issueUrl, issueTitle, commentUrl, com
 }
 
 /**
+ * Build Slack message blocks for a new PR notification
+ *
+ * @param {Object} params - Function parameters
+ * @param {string} params.prUrl - URL to the PR
+ * @param {string} params.prTitle - PR title
+ * @param {string} params.prBody - PR description
+ * @param {string} params.prNumber - PR number
+ * @param {string} params.author - GitHub username of the PR author
+ * @param {string} params.headRef - Branch the PR comes from
+ * @param {string} params.baseRef - Branch the PR targets
+ * @returns {SlackBlock[]} Array of Slack block objects
+ */
+function buildNewPrBlocks({ prUrl, prTitle, prBody, prNumber, author, headRef, baseRef }) {
+  const blocks = [];
+
+  // Extract images from PR body
+  const { textWithoutImages, imageBlocks } = extractAndConvertImages(prBody.trim());
+
+  // Main section with PR title and description
+  const descriptionText = textWithoutImages ? `\n${textWithoutImages}` : '';
+  blocks.push({
+    type: 'section',
+    text: {
+      type: 'mrkdwn',
+      text: `*<${prUrl}|${prTitle}>*${descriptionText}`
+    }
+  });
+
+  // Add image blocks
+  blocks.push(...imageBlocks);
+
+  // Context section
+  blocks.push({
+    type: 'context',
+    elements: [
+      {
+        type: 'mrkdwn',
+        text: `<${prUrl}|#${prNumber}> • ${author} • \`${headRef}\` → \`${baseRef}\``
+      }
+    ]
+  });
+
+  return blocks;
+}
+
+/**
  * Build Slack message blocks for a review request notification
  *
  * @param {Object} params - Function parameters
@@ -511,6 +557,7 @@ module.exports = {
   fetchReviewComments,
   extractAndConvertImages,
   buildCommentBlocks,
+  buildNewPrBlocks,
   buildReviewRequestBlocks,
   buildReviewBlocks
 };

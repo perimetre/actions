@@ -23,7 +23,7 @@ jobs:
     steps:
       - run: npm install parse-diff
 
-      - uses: actions/github-script@v6
+      - uses: actions/github-script@v8
         name: Check for changed files in directory
         id: diff-result
         env:
@@ -65,7 +65,7 @@ jobs:
 
       - name: Fail if no files changed in directory
         if: ${{ steps.diff-result.outputs.hasChanges != 'true' }}
-        uses: actions/github-script@v6
+        uses: actions/github-script@v8
         env:
           INPUT_FAIL_MESSAGE: ${{ inputs.failMessage }}
           INPUT_DIRECTORY_PATH: ${{ inputs.directoryPath }}
