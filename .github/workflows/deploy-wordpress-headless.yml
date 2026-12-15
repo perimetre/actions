@@ -9,9 +9,14 @@ name: Deploy headless WordPress
 #
 # The caller's GitHub environment (inputs.environment) needs, from a Cloudways application credential with shell
 # access enabled (Application Settings): variables SSH_HOST and SSH_USER, and secret SSH_PASSWORD. The login lands in
-# the app's folder; WordPress is in its public_html (WP_ROOT). Slack: with the variable SLACK_CHANNEL_ID and the
-# secret SLACK_BOT_TOKEN, the result is posted through slack-deployment-notifications.yml; without the channel, nothing
-# is posted. Sentry reporting stays in the caller, as a job with `needs: deploy` that skips dry runs.
+# the app's folder; WordPress is in its public_html (WP_ROOT). Slack: when the caller passes slack_channel_id, the
+# result is posted through slack-deployment-notifications.yml with the organization secret SLACK_BOT_TOKEN; without
+# it, nothing is posted. Sentry reporting stays in the caller, as a job with `needs: deploy` that skips dry runs.
+#
+# One deploy runs per Cloudways server at a time, across the caller's branches and workflows (apps on a server share
+# its Redis): the deploy job's concurrency group is named after SSH_HOST. GitHub keeps one running and one waiting
+# job per group, and a newer waiting job replaces the older one, even for another site on that server. Groups are
+# per repository, so deploys from two repositories on the same server do not queue.
 #
 # Usage. Paths are one per line, relative to source_dir. The caller keeps its own branch mapping and concurrency, and
 # must not cancel a running deploy: a half-finished rsync can leave a plugin's vendor/ half-copied.
@@ -47,6 +52,7 @@ name: Deploy headless WordPress
 #         composer_directories: |
 #           themes/example
 #         php_version: '8.4' # the server's
+#         slack_channel_id: ${{ vars.SLACK_CHANNEL_ID }} # omit to post nothing
 #         dry_run: ${{ inputs.dry_run || false }}
 #       secrets: inherit
 
@@ -82,6 +88,11 @@ on:
         required: false
         type: string
         default: '8.4'
+      slack_channel_id:
+        description: 'Slack channel to post the result to. Empty posts nothing'
+        required: false
+        type: string
+        default: ''
       dry_run:
         description: 'Show what would change, and write, purge and notify nothing'
         required: false
@@ -95,6 +106,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    # See the header. If GitHub evaluates this before the environment's SSH_HOST is available, the group is
+    # `cloudways-server-` for every deploy: all of the repository's deploys queue together, which is still safe.
+    concurrency:
+      group: cloudways-server-${{ vars.SSH_HOST }}
+      cancel-in-progress: false
     env:
       WP_ROOT: public_html # relative to the login's home, the Cloudways app folder
       # Fail fast on an unreachable or silent host instead of hanging until the timeout.
@@ -228,17 +244,17 @@ jobs:
           sshpass -e ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" \
             "cd $WP_ROOT && wp cache flush && wp eval \"do_action( 'wpgraphql_cache_purge_all' );\""
 
-  # ✅ or 🟥 in Slack after a deploy that succeeded or failed at any step. Nothing for a dry run, or when the caller
-  # repository has no SLACK_CHANNEL_ID (some sites post deploys through the GitHub app for Slack instead).
+  # ✅ or 🟥 in Slack after a deploy that succeeded or failed at any step. Nothing for a dry run, or without
+  # slack_channel_id (some sites post deploys through the GitHub app for Slack instead).
   notify:
     needs: deploy
-    if: ${{ always() && !inputs.dry_run && vars.SLACK_CHANNEL_ID != '' }}
+    if: ${{ always() && !inputs.dry_run && inputs.slack_channel_id != '' }}
     permissions:
       actions: read
       contents: read
     uses: perimetre/actions/.github/workflows/slack-deployment-notifications.yml@master
     with:
-      slack_channel_id: ${{ vars.SLACK_CHANNEL_ID }}
+      slack_channel_id: ${{ inputs.slack_channel_id }}
       status: ${{ needs.deploy.result }}
       label: ${{ format('CMS {0}', inputs.environment) }}
     secrets:
