@@ -1,0 +1,249 @@
+name: Deploy WordPress
+
+# Deploys a standard WordPress site's own code to a Cloudways application with rsync over SSH: each owned directory
+# (theme, custom plugins, MU-plugin directories) is mirrored with deletions, each standalone file is copied without
+# them. WordPress core, third-party plugins, host MU-plugins, uploads and server configuration are never touched.
+#
+# Twin of deploy-wordpress-headless.yml, kept as a separate file on purpose. Keep the checks, the Composer step, the
+# transfer (SSH_OPTS, rsync flags, mkdir) and the notify job identical in both: a fix to one applies to the other.
+#
+# The caller's GitHub environment (inputs.environment) needs, from a Cloudways application credential with shell
+# access enabled (Application Settings): variables SSH_HOST and SSH_USER, and secret SSH_PASSWORD. The login lands in
+# the app's folder; WordPress is in its public_html (WP_ROOT). Slack: with the variable SLACK_CHANNEL_ID and the
+# secret SLACK_BOT_TOKEN, the result is posted through slack-deployment-notifications.yml; without the channel, nothing
+# is posted. Sentry reporting stays in the caller, as a job with `needs: deploy` that skips dry runs.
+#
+# Usage. Paths are one per line, relative to source_dir. The caller keeps its own branch mapping and concurrency, and
+# must not cancel a running deploy: a half-finished rsync can leave a plugin's vendor/ half-copied.
+#
+#   on:
+#     push:
+#       branches: [staging, main]
+#       paths: [apps/wp/wp-content/**]
+#     workflow_dispatch:
+#       inputs:
+#         dry_run:
+#           type: boolean
+#           default: false
+#
+#   concurrency:
+#     group: deploy-wp-${{ github.ref_name }}
+#     cancel-in-progress: false
+#
+#   jobs:
+#     deploy:
+#       if: github.ref_name == 'main' || github.ref_name == 'staging'
+#       permissions:
+#         actions: read # lets the Slack notification name a failed step
+#         contents: read
+#       uses: perimetre/actions/.github/workflows/deploy-wordpress.yml@master
+#       with:
+#         environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+#         owned_directories: |
+#           themes/example
+#           plugins/example-core
+#         standalone_files: |
+#           mu-plugins/wp-sentry-integration.php
+#         composer_directories: |
+#           themes/example
+#         php_version: '8.4' # the server's
+#         cache_purge_command: wp cache flush
+#         dry_run: ${{ inputs.dry_run || false }}
+#       secrets: inherit
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'GitHub environment holding SSH_HOST, SSH_USER and SSH_PASSWORD, e.g. "staging" or "production"'
+        required: true
+        type: string
+      source_dir:
+        description: 'The wp-content directory in the repository. Change it only for a second WordPress install in the same repository'
+        required: false
+        type: string
+        default: apps/wp/wp-content
+      owned_directories:
+        description: 'Directories to mirror, deletions included, one per line, e.g. "themes/example"'
+        required: false
+        type: string
+        default: ''
+      standalone_files:
+        description: 'Single files to copy without deleting anything, one per line, e.g. "mu-plugins/loader.php"'
+        required: false
+        type: string
+        default: ''
+      composer_directories:
+        description: 'Owned directories whose Composer dependencies are not committed but needed at runtime, one per line'
+        required: false
+        type: string
+        default: ''
+      php_version:
+        description: "The server's PHP version, which Composer installs for. Used only with composer_directories"
+        required: false
+        type: string
+        default: '8.4'
+      cache_purge_command:
+        description: 'Command run from the remote WordPress root after a successful sync, e.g. "wp cache flush". Empty skips purging'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Show what would change, and write, purge and notify nothing'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      WP_ROOT: public_html # relative to the login's home, the Cloudways app folder
+      # Fail fast on an unreachable or silent host instead of hanging until the timeout.
+      SSH_OPTS: -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+      SOURCE_DIR: ${{ inputs.source_dir }}
+      DRY_RUN: ${{ inputs.dry_run }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # Writes the cleaned-up lists to $RUNNER_TEMP for the next steps. Paths are limited to plain characters so they
+      # are safe inside the remote commands, and an owned directory needs two levels so that all of plugins/,
+      # themes/ or mu-plugins/ can never be mirrored with deletions.
+      - name: Check the inputs and credentials
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          OWNED_DIRECTORIES: ${{ inputs.owned_directories }}
+          STANDALONE_FILES: ${{ inputs.standalone_files }}
+          COMPOSER_DIRECTORIES: ${{ inputs.composer_directories }}
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+        run: |
+          fail=0
+          error() { echo "::error::$1"; fail=1; }
+          lines() { printf '%s\n' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's:/*$::' | grep -v '^$' || true; }
+          safe() { [[ "$1" =~ ^[A-Za-z0-9._/-]+$ && "$1" != /* && "/$1/" != */../* ]]; }
+
+          for name in SSH_HOST SSH_USER SSH_PASSWORD; do
+            [ -n "${!name}" ] || error "$name is not set in the '$DEPLOY_ENVIRONMENT' environment"
+          done
+
+          if ! safe "$SOURCE_DIR" || [ ! -d "$SOURCE_DIR" ]; then
+            error "source_dir '$SOURCE_DIR' is not a directory in the repository"
+          fi
+
+          lines "$OWNED_DIRECTORIES" > "$RUNNER_TEMP/owned"
+          lines "$STANDALONE_FILES" > "$RUNNER_TEMP/files"
+          lines "$COMPOSER_DIRECTORIES" > "$RUNNER_TEMP/composer"
+
+          while IFS= read -r dir; do
+            if ! safe "$dir" || [[ "$dir" != */* ]]; then
+              error "owned directory '$dir' must be a path like themes/example"
+            elif [ ! -d "$SOURCE_DIR/$dir" ]; then
+              error "owned directory '$dir' is not in $SOURCE_DIR"
+            fi
+          done < "$RUNNER_TEMP/owned"
+
+          while IFS= read -r file; do
+            if ! safe "$file" || [ ! -f "$SOURCE_DIR/$file" ]; then
+              error "standalone file '$file' is not a file in $SOURCE_DIR"
+            fi
+          done < "$RUNNER_TEMP/files"
+
+          while IFS= read -r dir; do
+            if ! safe "$dir" || [ ! -f "$SOURCE_DIR/$dir/composer.lock" ]; then
+              error "Composer directory '$dir' has no committed composer.lock in $SOURCE_DIR"
+            fi
+          done < "$RUNNER_TEMP/composer"
+
+          if [ ! -s "$RUNNER_TEMP/owned" ] && [ ! -s "$RUNNER_TEMP/files" ]; then
+            error "Nothing to deploy: set owned_directories or standalone_files"
+          fi
+          exit "$fail"
+
+      # Composer checks the locked packages against the PHP it runs on, so it runs on the server's version.
+      - name: Set up PHP
+        if: ${{ inputs.composer_directories != '' }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php_version }}
+          tools: composer
+          coverage: none
+
+      - name: Install Composer dependencies
+        run: |
+          while IFS= read -r dir; do
+            echo "::group::$dir"
+            composer install --no-dev --no-interaction --no-progress --prefer-dist --optimize-autoloader \
+              --working-dir="$SOURCE_DIR/$dir"
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/composer"
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+
+      - name: Deploy
+        env:
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          RSYNC=(sshpass -e rsync -az -e "ssh $SSH_OPTS")
+          if [ "$DRY_RUN" = true ]; then
+            RSYNC+=(--dry-run --itemize-changes)
+            echo "::notice::Dry run: nothing is written to the '$DEPLOY_ENVIRONMENT' server"
+          fi
+          REMOTE="$SSH_USER@$SSH_HOST:$WP_ROOT/wp-content"
+          # mkdir: the target may not exist yet on a new install. Skipped in a dry run, which must write nothing.
+          rsync_path() { if [ "$DRY_RUN" = true ]; then echo rsync; else echo "mkdir -p $WP_ROOT/wp-content/$1 && rsync"; fi; }
+
+          # --delay-updates stages every changed file and renames them all at the end, and --delete-delay deletes
+          # after that, so the live site sees old and new code mixed for a moment rather than for the whole transfer.
+          while IFS= read -r dir; do
+            echo "::group::$dir"
+            "${RSYNC[@]}" --delete-delay --delay-updates --rsync-path="$(rsync_path "$dir")" \
+              "$SOURCE_DIR/$dir/" "$REMOTE/$dir/" < /dev/null
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/owned"
+
+          # Never --delete next to a single file: the host may keep its own files there.
+          while IFS= read -r file; do
+            echo "::group::$file"
+            "${RSYNC[@]}" --rsync-path="$(rsync_path "$(dirname "$file")")" \
+              "$SOURCE_DIR/$file" "$REMOTE/$file" < /dev/null
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/files"
+
+      - name: Purge the caches
+        if: ${{ !inputs.dry_run && inputs.cache_purge_command != '' }}
+        env:
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          CACHE_PURGE_COMMAND: ${{ inputs.cache_purge_command }}
+        run: |
+          # $SSH_OPTS unquoted on purpose: it is several options.
+          # shellcheck disable=SC2086
+          sshpass -e ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" "cd $WP_ROOT && $CACHE_PURGE_COMMAND"
+
+  # ✅ or 🟥 in Slack after a deploy that succeeded or failed at any step. Nothing for a dry run, or when the caller
+  # repository has no SLACK_CHANNEL_ID (some sites post deploys through the GitHub app for Slack instead).
+  notify:
+    needs: deploy
+    if: ${{ always() && !inputs.dry_run && vars.SLACK_CHANNEL_ID != '' }}
+    permissions:
+      actions: read
+      contents: read
+    uses: perimetre/actions/.github/workflows/slack-deployment-notifications.yml@master
+    with:
+      slack_channel_id: ${{ vars.SLACK_CHANNEL_ID }}
+      status: ${{ needs.deploy.result }}
+      label: ${{ format('WordPress {0}', inputs.environment) }}
+    secrets:
+      slack_bot_token: ${{ secrets.SLACK_BOT_TOKEN }}
