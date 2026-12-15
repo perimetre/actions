@@ -5,8 +5,10 @@ Reusable GitHub Actions workflows for Périmètre projects. Call one as a job in
 ```yaml
 jobs:
   example:
-    uses: perimetre/actions/.github/workflows/<file>.yml@master
+    uses: perimetre/actions/.github/workflows/<file>.yml@v1
 ```
+
+`v1` moves to each new 1.x release, so projects get fixes and new features without changing anything. A breaking change is released as `v2`, and each project moves when it's ready. To stay on one release, use its full tag, such as `@v1.0.0`.
 
 This README says what each workflow is for and what it needs. The inputs, and a usage example where there is one, are in the workflow file itself; the file is the reference when the two disagree.
 
@@ -59,6 +61,7 @@ These fail the check when something expected is missing from a change. The first
 
 ## Changing this repository
 
-- Callers use `@master`, so a merge reaches every project at once. Before merging, test the change from a project with `@<your-branch>`.
+- A merge to master reaches no project until it is released. Before merging, test the change from a project with `@<your-branch>`. Workflows here that call each other, or check out this repository, use `v1`: a branch test runs those parts at the released version.
+- To release, tag the merge commit on master with the next version, such as `v1.1.0`, and publish a GitHub Release for that tag with notes on what changed for callers. Then force-move the major tag (`v1`) to the same commit. Fixes bump the patch number, new inputs or workflows the minor one. A change that breaks an existing caller, such as removing or renaming an input or changing what a default does, starts a new major version: in that release, also change the internal `@v1` and `ref: v1` references to the new major tag.
 - `deploy-wordpress.yml` and `deploy-wordpress-headless.yml` are twins kept as separate files on purpose. A change to the checks, the Composer step, the transfer or the notify job goes in both.
 - Pass inputs to scripts through `env:`, never as `${{ }}` inside a script, so a value can't inject code.
