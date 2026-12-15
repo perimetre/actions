@@ -23,7 +23,9 @@ Deploy a WordPress site's own code to a Cloudways application with rsync over SS
 
 Both can install Composer dependencies on the server's PHP version (`php_version`, default 8.4), preview with `dry_run`, and post the result to Slack.
 
-Needs, in the GitHub environment named by the `environment` input: variables `SSH_HOST` and `SSH_USER` and secret `SSH_PASSWORD`, from a Cloudways application credential with shell access. The caller passes `secrets: inherit` and grants `actions: read`. For Slack, the repository variable `SLACK_CHANNEL_ID` and the organization secret `SLACK_BOT_TOKEN`; without the channel, nothing is posted. Sentry release reporting stays in the caller's workflow.
+Needs, in the GitHub environment named by the `environment` input: variables `SSH_HOST` and `SSH_USER` and secret `SSH_PASSWORD`, from a Cloudways application credential with shell access. The caller passes `secrets: inherit` and grants `actions: read`. For Slack, the caller passes `slack_channel_id`, and the organization secret `SLACK_BOT_TOKEN` posts; without the input, nothing is posted. Sentry release reporting stays in the caller's workflow.
+
+One deploy runs per Cloudways server at a time: the deploy job's concurrency group is named after `SSH_HOST`. GitHub keeps one waiting job per group, and a newer one replaces it, even for another site on the same server. Groups are per repository, so deploys from two repositories on one server do not queue.
 
 ## Notifying Slack
 
