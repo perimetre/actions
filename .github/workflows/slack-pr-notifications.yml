@@ -57,7 +57,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: perimetre/actions
-          ref: master
+          ref: v1
           path: .actions
 
       # Look up PR author in Slack and build the message. The title and body go
@@ -137,7 +137,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: perimetre/actions
-          ref: master
+          ref: v1
           path: .actions
 
       # Look up requested reviewer and request sender in Slack
@@ -232,7 +232,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: perimetre/actions
-          ref: master
+          ref: v1
           path: .actions
 
       # Look up comment author in Slack and process @mentions
@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: perimetre/actions
-          ref: master
+          ref: v1
           path: .actions
 
       - name: Determine review emoji and action

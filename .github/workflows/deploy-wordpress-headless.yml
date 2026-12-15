@@ -41,7 +41,7 @@ name: Deploy headless WordPress
 #       permissions:
 #         actions: read # lets the Slack notification name a failed step
 #         contents: read
-#       uses: perimetre/actions/.github/workflows/deploy-wordpress-headless.yml@master
+#       uses: perimetre/actions/.github/workflows/deploy-wordpress-headless.yml@v1
 #       with:
 #         environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
 #         owned_directories: |
@@ -252,7 +252,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-    uses: perimetre/actions/.github/workflows/slack-deployment-notifications.yml@master
+    uses: perimetre/actions/.github/workflows/slack-deployment-notifications.yml@v1
     with:
       slack_channel_id: ${{ inputs.slack_channel_id }}
       status: ${{ needs.deploy.result }}
