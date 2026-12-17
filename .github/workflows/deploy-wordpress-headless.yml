@@ -14,9 +14,12 @@ name: Deploy headless WordPress
 # it, nothing is posted. Sentry reporting stays in the caller, as a job with `needs: deploy` that skips dry runs.
 #
 # One deploy runs per Cloudways server at a time, across the caller's branches and workflows (apps on a server share
-# its Redis): the deploy job's concurrency group is named after SSH_HOST. GitHub keeps one running and one waiting
-# job per group, and a newer waiting job replaces the older one, even for another site on that server. Groups are
-# per repository, so deploys from two repositories on the same server do not queue.
+# its Redis): the deploy job's concurrency group is named after the `server` input, or after `environment` without
+# it. Not after SSH_HOST: GitHub evaluates the group before the environment's variables are loaded, so it was always
+# empty and every deploy in a repository shared one queue. GitHub keeps one running and one waiting job per group,
+# and a newer waiting job replaces the older one, even for another site on that server: a caller that deploys to
+# several servers at once (one repository, several sites) must pass a different `server` for each. Groups are per
+# repository, so deploys from two repositories on the same server do not queue.
 #
 # Usage. Paths are one per line, relative to source_dir. The caller keeps its own branch mapping and concurrency, and
 # must not cancel a running deploy: a half-finished rsync can leave a plugin's vendor/ half-copied.
@@ -44,6 +47,7 @@ name: Deploy headless WordPress
 #       uses: perimetre/actions/.github/workflows/deploy-wordpress-headless.yml@v1
 #       with:
 #         environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+#         server: example-01 # the Cloudways server; only needed when one push deploys to several servers
 #         owned_directories: |
 #           themes/example
 #           plugins/example-core
@@ -63,6 +67,11 @@ on:
         description: 'GitHub environment holding SSH_HOST, SSH_USER and SSH_PASSWORD, e.g. "staging" or "production"'
         required: true
         type: string
+      server:
+        description: 'Names the Cloudways server for the deploy queue: one deploy per server at a time. Defaults to the environment. Pass one per server when a push deploys to several, e.g. "dynatect-na"'
+        required: false
+        type: string
+        default: ''
       source_dir:
         description: 'The wp-content directory in the repository. Change it only for a second WordPress install in the same repository'
         required: false
@@ -106,10 +115,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    # See the header. If GitHub evaluates this before the environment's SSH_HOST is available, the group is
-    # `cloudways-server-` for every deploy: all of the repository's deploys queue together, which is still safe.
+    # See the header. Inputs only: the environment's variables are not loaded yet when GitHub evaluates the group.
     concurrency:
-      group: cloudways-server-${{ vars.SSH_HOST }}
+      group: cloudways-server-${{ inputs.server || inputs.environment }}
       cancel-in-progress: false
     env:
       WP_ROOT: public_html # relative to the login's home, the Cloudways app folder
